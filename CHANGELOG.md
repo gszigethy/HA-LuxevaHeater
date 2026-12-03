@@ -1,5 +1,14 @@
 # Release notes
 
+## 2.1.1 — Dependency maintenance
+
+- Update the Home Assistant test dependency from 2026.11.1 to 2026.11.3 ([#53](https://github.com/gszigethy/HA-LuxevaHeater/pull/53)).
+- Update Ruff from 0.17.5 to 0.17.6 ([#52](https://github.com/gszigethy/HA-LuxevaHeater/pull/52)).
+- Update the hassfest validation action to its latest commit ([#50](https://github.com/gszigethy/HA-LuxevaHeater/pull/50)).
+- Update the SonarQube scan action from 8.5.0 to 8.5.1 ([#54](https://github.com/gszigethy/HA-LuxevaHeater/pull/54)).
+
+Heater behavior and the minimum supported Home Assistant version remain unchanged.
+
 ## 2.1.0 — Safety timer retries
 
 - Retry an unconfirmed safety timer for up to 2 minutes before stopping. A one-hour `T1` that the heater does not confirm within 15 seconds is now sent again, up to 7 times (8 tries in total). Before, a single missed confirmation stopped heating and disabled regulation until a manual start. Time while the heater is unavailable does not count, so a Wi-Fi gap does not use up the tries. If no try is confirmed, heating stops as before ([#48](https://github.com/gszigethy/HA-LuxevaHeater/pull/48)).
