@@ -1,5 +1,12 @@
 # Release notes
 
+## 2.2.0 — Not responding sensor
+
+- New **Not responding** binary sensor in the Luxeva climate and Actuator modes. A heater can stay online and keep sending status while it ignores every command until it is power-cycled. The sensor turns on when a start, stop or safety timer is still not applied after 45 seconds and at least 10 status reports, so a single lost command or a Wi-Fi gap does not trigger it. It turns off when the heater applies a command again or restarts. Use it in an automation to power-cycle the heater's smart plug; the README has an example ([#56](https://github.com/gszigethy/HA-LuxevaHeater/pull/56)).
+- Luxeva climate no longer turns itself off when a start never applied. If the heater stays in standby, nothing heats, so regulation stays on and starts again after the minimum cycle; heating resumes by itself once the heater responds. A heater that runs without a confirmed safety timer is still stopped and regulation disabled, as before ([#56](https://github.com/gszigethy/HA-LuxevaHeater/pull/56)).
+
+The minimum supported Home Assistant version remains 2026.11.0.
+
 ## 2.1.1 — Dependency maintenance
 
 - Update the Home Assistant test dependency from 2026.11.1 to 2026.11.3 ([#53](https://github.com/gszigethy/HA-LuxevaHeater/pull/53)).
