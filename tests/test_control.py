@@ -665,8 +665,10 @@ def test_stale_timer_fault_does_not_lock_out_the_remote(monkeypatch):
 
 
 def test_fault_without_device_start_does_not_lock_out_the_remote(monkeypatch):
-    r = Rig(monkeypatch)
-    r.control.turn_on()  # the heater never leaves standby
+    # Climate mode retries an unapplied start instead of faulting; the actuator
+    # still faults, so its fault must not block a later remote start.
+    r = Rig(monkeypatch, mode=MODE_ACTUATOR, sensor=False)
+    r.control.turn_on("actuator")  # the heater never leaves standby
     exhaust_timer_retries(r)
     assert r.control.problem == "timer_unconfirmed"
     r.report(prg=0, tmr="00:00")
@@ -826,3 +828,251 @@ def test_stale_sensor_stops_regulated_heating(monkeypatch):
     r.advance(5)
     assert r.commands[-1] == "B0"
     assert r.control.problem == "temperature_unavailable"
+
+
+def report_for(r, seconds, every=2, **values):
+    """Status every `every` seconds, as the heater sends it, with a rising Msg."""
+    for _ in range(seconds // every):
+        r.now += timedelta(seconds=every)
+        msg = r.coordinator.data.get("msg")
+        r.report(**({"msg": msg + 1} if msg is not None else {}) | values)
+
+
+def test_ignored_start_is_reported_while_status_keeps_arriving(monkeypatch):
+    # The heater keeps sending status every 2 s but applies no command.
+    r = Rig(monkeypatch, sensor=False)
+    started = r.now
+    r.control.turn_on()
+    report_for(r, 44)
+    assert r.control.not_responding is False
+    report_for(r, 2)
+    assert r.control.not_responding is True
+    assert r.control.not_responding_command == "start"
+    assert r.control.not_responding_since == started
+
+
+def test_wifi_gap_does_not_count_as_not_responding(monkeypatch):
+    r = Rig(monkeypatch, sensor=False)
+    r.control.turn_on()
+    r.coordinator.data["available"] = False
+    advance_ticks(r, 300)
+    assert r.control.not_responding is False
+    report_for(r, 18, available=True)  # 9 reports: too few to judge
+    assert r.control.not_responding is False
+    report_for(r, 2)
+    assert r.control.not_responding is True
+
+
+def test_ignored_stop_is_reported_until_the_heater_stops(monkeypatch):
+    r = Rig(monkeypatch, sensor=False)
+    r.control.turn_on()
+    r.report(prg=2, tmr="00:59")
+    stopped = r.now
+    r.control.turn_off()
+    report_for(r, 46)
+    assert r.commands.count("B0") > 1
+    assert r.control.not_responding is True
+    assert r.control.not_responding_command == "stop"
+    assert r.control.not_responding_since == stopped
+    r.report(prg=0, tmr="00:00")
+    assert r.control.not_responding is False
+    assert r.control.not_responding_command is None
+    assert r.control.not_responding_since is None
+
+
+def test_ignored_timer_renewal_is_reported_before_heating_stops(monkeypatch):
+    r = Rig(monkeypatch, sensor=False)
+    r.control.turn_on()
+    r.report(prg=2, tmr="00:59")
+    r.now += timedelta(seconds=600)
+    r.report(tmr="00:49")  # renewal is due: T1
+    assert r.commands[-1] == "T1"
+    report_for(r, 46, tmr="00:49")
+    assert "B0" not in r.commands
+    assert r.control.not_responding is True
+    assert r.control.not_responding_command == "timer"
+    r.report(tmr="00:59")
+    assert r.control.not_responding is False
+
+
+def test_a_reboot_clears_not_responding(monkeypatch):
+    r = Rig(monkeypatch, sensor=False)
+    r.coordinator.data["msg"] = 630650
+    r.control.turn_on()
+    report_for(r, 60)
+    assert r.control.not_responding is True
+    r.report(msg=1)  # power cycle: the heater counts from 1 again
+    assert r.control.not_responding is False
+
+
+def test_confirmed_start_proves_the_heater_responds(monkeypatch):
+    r = Rig(monkeypatch, sensor=False)
+    r.control.turn_on()
+    report_for(r, 60)
+    assert r.control.not_responding is True
+    r.report(prg=2, tmr="00:59")
+    assert r.control.not_responding is False
+
+
+def test_normal_operation_is_never_reported(monkeypatch):
+    r = Rig(monkeypatch)
+    r.control.turn_on()
+    r.report(prg=2, tmr="00:59")
+    report_for(r, 600, tmr="00:50")
+    r.report(tmr="00:59")
+    r.temperature(22)
+    report_for(r, 4, tmr="00:59")
+    assert r.commands[-1] == "B0"
+    r.report(prg=0, tmr="00:00")
+    report_for(r, 120, prg=0, tmr="00:00")
+    assert r.control.not_responding is False
+
+
+def test_unapplied_start_keeps_climate_on_and_tries_again(monkeypatch):
+    # A start the heater never applied heated nothing, so there is nothing to
+    # stop: heating must resume by itself once the heater responds.
+    r = Rig(monkeypatch, minimum_cycle_seconds=300)
+    r.control.turn_on()
+    assert r.commands == ["H0", "B2", "T1"]
+    report_for(r, 130)
+    assert r.commands.count("T1") == 8
+    assert "B0" not in r.commands
+    assert r.control.enabled is True
+    assert MemoryStore.saved["enabled"] is True
+    assert r.control.problem is None
+    r.commands.clear()
+    report_for(r, 166)  # 296 s after the start
+    assert r.commands == []
+    report_for(r, 4)
+    assert r.commands == ["H0", "B2", "T1"]
+    r.report(prg=2, tmr="00:59")
+    assert r.control.not_responding is False
+    advance_ticks(r, 60)
+    assert "B0" not in r.commands
+    assert r.control.enabled is True
+
+
+def test_unapplied_actuator_start_still_turns_the_actuator_off(monkeypatch):
+    # Nothing retries an actuator start, so it must not claim to be on.
+    r = Rig(monkeypatch, mode=MODE_ACTUATOR, sensor=False)
+    r.control.turn_on("actuator")
+    report_for(r, 130)
+    assert r.control.problem == "timer_unconfirmed"
+    assert r.control.enabled is False
+
+
+def test_late_start_without_timer_is_still_stopped(monkeypatch):
+    # The heater applies an old start after HA gave up, without its T1.
+    r = Rig(monkeypatch, minimum_cycle_seconds=300)
+    r.control.turn_on()
+    report_for(r, 130)
+    r.commands.clear()
+    r.report(prg=2, tmr="00:00")
+    assert r.commands == ["T1"]
+    report_for(r, 130, prg=2, tmr="00:00")
+    assert r.commands[-1] == "B0"
+    assert r.control.problem == "timer_unconfirmed"
+    assert r.control.enabled is False
+
+
+def test_start_no_longer_wanted_is_not_held_against_the_heater(monkeypatch):
+    r = Rig(monkeypatch, sensor=False)
+    r.report()
+    r.control.turn_on()
+    r.control.turn_off()  # before the heater could apply the start
+    report_for(r, 60)
+    assert r.control.not_responding is False
+
+
+def test_room_warm_before_start_applies_is_not_reported(monkeypatch):
+    r = Rig(monkeypatch)
+    r.report()
+    r.control.turn_on()
+    r.temperature(22)
+    report_for(r, 60)
+    assert r.control.not_responding is False
+
+
+def test_unapplied_start_is_logged_only_while_heat_is_wanted(monkeypatch, caplog):
+    r = Rig(monkeypatch, minimum_cycle_seconds=300)
+    r.report()
+    r.control.turn_on()
+    report_for(r, 130)
+    assert "did not start heating" in caplog.text
+    caplog.clear()
+    r.control.turn_on()
+    r.now += timedelta(seconds=300)
+    r.report()  # a new start
+    r.control.turn_off()
+    report_for(r, 130)
+    assert "did not start heating" not in caplog.text
+    assert r.control.problem is None
+
+
+def setup_binary_sensors(r):
+    from custom_components.luxeva_heater import binary_sensor
+
+    r.coordinator.client_id = "00AA11BB22CC"
+    r.coordinator.control = r.control
+    added = []
+    entry = SimpleNamespace(runtime_data=r.coordinator)
+    asyncio.run(binary_sensor.async_setup_entry(r.hass, entry, added.extend))
+    return {type(entity).__name__: entity for entity in added}
+
+
+def test_not_responding_sensor_reports_the_ignored_command(monkeypatch):
+    from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+    from homeassistant.const import EntityCategory
+
+    r = Rig(monkeypatch, sensor=False)
+    sensor = setup_binary_sensors(r)["LuxevaNotRespondingSensor"]
+    assert sensor.unique_id == "00AA11BB22CC_not_responding"
+    assert sensor.translation_key == "not_responding"
+    assert sensor.device_class == BinarySensorDeviceClass.PROBLEM
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC
+    assert sensor.is_on is False
+    assert sensor.extra_state_attributes == {"command": None, "since": None}
+    started = r.now
+    r.control.turn_on()
+    report_for(r, 46)
+    assert sensor.is_on is True
+    assert sensor.extra_state_attributes == {
+        "command": "start",
+        "since": started.isoformat(),
+    }
+
+
+def test_not_responding_sensor_needs_no_power_switch(monkeypatch):
+    r = Rig(monkeypatch, sensor=False)
+    assert set(setup_binary_sensors(r)) == {"LuxevaNotRespondingSensor"}
+    r = Rig(monkeypatch, sensor=False, power=True)
+    assert set(setup_binary_sensors(r)) == {
+        "LuxevaNotRespondingSensor",
+        "LuxevaSafetySensor",
+    }
+
+
+def test_compatibility_mode_has_no_not_responding_sensor(monkeypatch):
+    # Without managed control HA sends no commands it could check.
+    r = Rig(monkeypatch, mode=MODE_COMPATIBILITY, sensor=False)
+    assert setup_binary_sensors(r) == {}
+
+
+@pytest.mark.parametrize("mode", [MODE_CLIMATE, MODE_ACTUATOR])
+def test_commands_that_never_left_ha_are_not_held_against_the_heater(
+    monkeypatch, mode
+):
+    r = Rig(monkeypatch, mode=mode, sensor=False)
+    r.coordinator.publish = lambda command: False  # broker connection down
+    r.control.turn_on("actuator" if mode == MODE_ACTUATOR else "climate")
+    report_for(r, 60)
+    assert r.control.not_responding is False
+
+
+def test_late_start_gets_its_timer_at_once_without_external_protection(monkeypatch):
+    r = Rig(monkeypatch, minimum_cycle_seconds=300, protect_external_starts=False)
+    r.control.turn_on()
+    report_for(r, 130)  # HA gave up on this start
+    r.commands.clear()
+    r.report(prg=2, tmr="00:00")  # the heater applies it now, without T1
+    assert r.commands == ["T1"]

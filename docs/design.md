@@ -84,9 +84,14 @@ countdown (`T1`) running whenever it heats:
   unconfirmed `T1` is sent again, each time with a new 15-second window: up to
   7 resends, 8 tries over 2 minutes. Only time while the heater reports status
   counts, so a Wi-Fi gap does not use the tries up (the heater could not receive
-  `B0` during the gap either). If no try is confirmed, the integration stops that
-  heating run and disables regulation until the next explicit start in HA. It
-  does not block later starts from the remote or app.
+  `B0` during the gap either). If no try is confirmed while the heater runs, the
+  integration stops that heating run and disables regulation until the next
+  explicit start in HA. It does not block later starts from the remote or app.
+- If no try is confirmed and the heater never left standby (`Prg 0`), the start
+  did not apply and nothing heats, so there is nothing to stop. Luxeva climate
+  stays on and starts again after the minimum cycle, so heating resumes by
+  itself once the heater responds. The Actuator switch still turns off,
+  because nothing would retry its start.
 - A confirmation that was pending when status went silent keeps its original
   deadline; a countdown that has run out never counts as confirmation.
 - 30 seconds without status marks the heater unavailable. That alone does not stop
@@ -95,6 +100,31 @@ countdown (`T1`) running whenever it heats:
   receives one protective `T1` interval. HA does not take over or renew it.
 - Shutdown sends `B0` alone, which also clears the device timer. `T0` is never sent
   separately, so a lost `B0` cannot leave the heater running without a countdown.
+
+## Not responding
+
+A heater can stay online, keep sending status every two seconds, and still ignore
+every command, starts, stops and `T1` alike, until it is power-cycled. In the
+managed modes **Not responding** reports this.
+
+- Each command with a visible effect waits for it: a start for `Prg` above 0, a
+  stop for `Prg 0`, a `T1` for its countdown (only while the heater runs, since an
+  idle heater always shows `Tmr 00:00`). Resends keep the first send time.
+- The sensor turns on when an effect is still missing after 45 seconds and at
+  least 10 status reports. A normal command applies within 2 seconds and a lost
+  one is resent within 15, so a single lost command does not trigger it. Counting
+  reports keeps Wi-Fi gaps out: a heater that cannot be heard is not judged.
+- It turns off when the heater applies any awaited command, or when it restarts
+  (its `Msg` counter starts again). A start or `T1` that HA no longer wants is
+  dropped and does not count against the heater. Status cannot show who made a
+  change, so the same effect made with the remote or app also counts; the next
+  ignored HA command turns the sensor on again. The heater stopping by its own
+  countdown also reads as an applied stop.
+- Attributes: `command` (`start`, `stop` or `timer`) and `since` (its first send).
+- The integration does not cut power itself. An automation can power-cycle the
+  heater's plug when the sensor turns on (see the README). If that plug is the
+  upstream power switch, the power cut also turns Luxeva climate off, as any power
+  cut does; turn it on again once the heater reports.
 
 ## User sessions
 

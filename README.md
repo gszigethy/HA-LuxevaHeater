@@ -133,6 +133,7 @@ the broker on TCP 1883. See [Local MQTT setup](docs/local-mqtt.md).
 | Thermostat | Device thermostat setpoint, or Disabled |
 | Internal device temperature | The heater's own sensor (diagnostic, reads hotter than the room) |
 | Actuator | On/off switch for a Generic Thermostat helper |
+| Not responding | On while the heater sends status but ignores commands (Luxeva climate and Actuator modes) |
 | Safety shutdown, Reset safety shutdown, Safety shutdown active | Only with an upstream power switch |
 
 How these behave in detail (regulation, renewals, sessions, restarts, power cut)
@@ -173,6 +174,28 @@ logger:
 
 A heater becomes unavailable after 30 seconds without status messages. Check that it
 is powered and online, and for local MQTT, that DNS points it at your broker.
+
+**Not responding** turns on when the heater stays online but ignores commands.
+A power cycle clears it. With the heater on a smart plug, an automation can do
+it:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.luxeva_heater_not_responding
+    to: "on"
+actions:
+  - action: switch.turn_off
+    target:
+      entity_id: switch.heater_plug
+  - delay: "00:00:10"
+  - action: switch.turn_on
+    target:
+      entity_id: switch.heater_plug
+```
+
+If this plug is also the upstream power switch, the power cut turns Luxeva climate
+off; add a step that turns it on again once the heater reports.
 
 ## Development
 

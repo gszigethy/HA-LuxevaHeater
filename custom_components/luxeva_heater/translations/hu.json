@@ -150,6 +150,9 @@
       }
     },
     "binary_sensor": {
+      "not_responding": {
+        "name": "Nem reagál"
+      },
       "safety_shutdown": {
         "name": "Biztonsági leállítás aktív"
       }
