@@ -35,6 +35,8 @@ from .const import (
     MODE_ACTUATOR,
     MODE_CLIMATE,
     MODE_COMPATIBILITY,
+    NOT_RESPONDING_REPORTS,
+    NOT_RESPONDING_SECONDS,
     RENEW_SECONDS,
     TIMER_ACK_SECONDS,
     TIMER_RETRIES,
@@ -83,6 +85,14 @@ class LuxevaControl:
         self._seen_status = False
         self._pending_stop = False
         self._last_stop: datetime | None = None
+        # Commands whose effect the status must show: "start" (Prg > 0),
+        # "stop" (Prg 0) and "timer" (T1 countdown), each with the time of its
+        # first send and the status reports seen since.
+        self._unanswered: dict[str, list[Any]] = {}
+        # Online but ignoring commands; only a power cycle has cleared it.
+        self.not_responding = False
+        self.not_responding_command: str | None = None
+        self.not_responding_since: datetime | None = None
         self._unsubs: list[Callable[[], None]] = []
         self._store = Store(self.hass, 1, f"{DOMAIN}.{entry.entry_id}.control")
         self._safety_lock = asyncio.Lock()
@@ -243,6 +253,17 @@ class LuxevaControl:
         now = dt_util.utcnow()
         data = self.coordinator.data
         minutes = timer_minutes(data["tmr"])
+        old_msg, msg = previous.get("msg"), data.get("msg")
+        if old_msg is not None and msg is not None and msg < old_msg:
+            # The heater restarted; commands sent before it cannot apply now.
+            self._unanswered.clear()
+            self._set_responding()
+        for command, unanswered in self._unanswered.items():
+            # An idle heater keeps Tmr 00:00, so only a running one can show
+            # a T1; while idle, the pending start is what proves deafness.
+            if command != "timer" or data["prg"] > 0:
+                unanswered[1] += 1
+        self._answered("start" if data["prg"] > 0 else "stop")
         if (previous.get("prg", 0) > 0) != (data["prg"] > 0):
             # A renewal fault belongs to the heating episode that failed. It
             # must not keep stopping later remote or app operation.
@@ -250,6 +271,7 @@ class LuxevaControl:
         if previous.get("prg", 0) > 0 and data["prg"] == 0:
             self._timer_confirmed = False
             self._awaiting_timer = None
+            self._unanswered.pop("timer", None)
             self._timer_retries = 0
             self._last_lease = None
             self._last_toggle = now
@@ -263,6 +285,7 @@ class LuxevaControl:
             if max(1, 59 - int(elapsed // 60)) <= minutes <= 60:
                 self._timer_confirmed = True
                 self._awaiting_timer = None
+                self._answered("timer")
                 self._timer_retries = 0
                 if self.problem == "timer_unconfirmed":
                     self.problem = None
@@ -309,7 +332,45 @@ class LuxevaControl:
                 if not own_ack and not self._timer_confirmed:
                     self._arm_lease(now)
         self._seen_status = True
+        self._check_responding(now)
         self._tick(now)
+
+    def _expect(self, command: str, now: datetime) -> None:
+        # A resend keeps the first send time: it waits for the same effect.
+        self._unanswered.setdefault(command, [now, 0])
+
+    def _answered(self, command: str) -> None:
+        if self._unanswered.pop(command, None) is not None:
+            self._set_responding()
+
+    def _set_responding(self) -> None:
+        if self.not_responding:
+            _LOGGER.warning("Luxeva %s responds to commands again", self.coordinator.mac)
+        self.not_responding = False
+        self.not_responding_command = None
+        self.not_responding_since = None
+
+    def _check_responding(self, now: datetime) -> None:
+        if self.not_responding:
+            return
+        for command, (since, reports) in sorted(
+            self._unanswered.items(), key=lambda item: item[1][0]
+        ):
+            if (
+                reports >= NOT_RESPONDING_REPORTS
+                and (now - since).total_seconds() >= NOT_RESPONDING_SECONDS
+            ):
+                _LOGGER.warning(
+                    "Luxeva %s sends status but has not applied %s, sent %d s ago; "
+                    "it is not responding to commands",
+                    self.coordinator.mac,
+                    command,
+                    (now - since).total_seconds(),
+                )
+                self.not_responding = True
+                self.not_responding_command = command
+                self.not_responding_since = since
+                return
 
     def _arm_lease(self, now: datetime) -> None:
         if not self.coordinator.data["available"] or self.latched or self._timer_fault:
@@ -318,6 +379,7 @@ class LuxevaControl:
             self._last_lease = now
             self._awaiting_timer = now
             self._timer_confirmed = False
+            self._expect("timer", now)
 
     def _retry_timer(self, now: datetime) -> bool:
         """Resend an unconfirmed T1 before treating it as a fault.
@@ -337,6 +399,7 @@ class LuxevaControl:
         )
         self._last_lease = now
         self._awaiting_timer = now
+        self._expect("timer", now)
         return True
 
     def _stop_device(self, now: datetime) -> None:
@@ -349,7 +412,11 @@ class LuxevaControl:
         self._last_stop = now
         # B0 also clears the device timer. Never send T0 separately: if B0 were
         # lost, the heater would keep running without its fallback countdown.
-        self.coordinator.publish("B0")
+        # A stop replaces any start or timer still waiting for its effect.
+        self._unanswered.pop("start", None)
+        self._unanswered.pop("timer", None)
+        if self.coordinator.publish("B0") and self.coordinator.data["prg"] > 0:
+            self._expect("stop", now)
         self._awaiting_timer = None
         self._timer_retries = 0
         self._timer_confirmed = False
@@ -373,6 +440,8 @@ class LuxevaControl:
             if data["available"]:
                 if data["prg"] == 0 and self._seen_status:
                     self._pending_stop = False
+                    self._unanswered.pop("start", None)
+                    self._unanswered.pop("timer", None)
                     self._save()
                 else:
                     self._stop_device(now)
@@ -408,23 +477,45 @@ class LuxevaControl:
                 and (now - self._awaiting_timer).total_seconds() >= TIMER_ACK_SECONDS
             )
         ) and (self._timer_fault or not self._retry_timer(now)):
-            if not self._timer_fault:
-                _LOGGER.warning(
-                    "Luxeva %s did not confirm its safety timer; stopping heating",
-                    self.coordinator.mac,
-                )
-            self.problem = "timer_unconfirmed"
-            self._timer_fault = True
+            if (
+                not self._timer_fault
+                and self.mode == MODE_CLIMATE
+                and data["prg"] == 0
+            ):
+                # The start never applied: nothing heats, so nothing needs a
+                # stop. Regulation starts again after the minimum cycle, so
+                # heating resumes by itself once the heater responds again.
+                # Should the heater still apply this start, it gets its T1 on
+                # the next status, not at the next ten-minute renewal.
+                self._last_lease = None
+                if self.enabled and self.demand:
+                    _LOGGER.warning(
+                        "Luxeva %s did not start heating; trying again later",
+                        self.coordinator.mac,
+                    )
+            else:
+                if not self._timer_fault:
+                    _LOGGER.warning(
+                        "Luxeva %s did not confirm its safety timer; stopping heating",
+                        self.coordinator.mac,
+                    )
+                self.problem = "timer_unconfirmed"
+                self._timer_fault = True
+                self.enabled = False
+                self._save()
             self._awaiting_timer = None
+            self._unanswered.pop("timer", None)
             self._timer_retries = 0
-            self.enabled = False
-            self._save()
         if self.problem:
             self.demand = False
+            self._unanswered.pop("start", None)
             if data["prg"] > 0:
                 self._stop_device(now)
             self.coordinator._notify_listeners()
             return
+        if not self.enabled:
+            # A start HA no longer wants cannot prove anything about the heater.
+            self._unanswered.pop("start", None)
         if self.mode != MODE_CLIMATE or not self.enabled:
             self.coordinator._notify_listeners()
             return
@@ -439,6 +530,8 @@ class LuxevaControl:
                 self.demand = False
         else:
             self.demand = True
+        if not self.demand:
+            self._unanswered.pop("start", None)
         running = data["prg"] > 0
         if running != self.demand:
             elapsed = (
@@ -454,6 +547,7 @@ class LuxevaControl:
                     ):
                         self.coordinator.publish("H0")
                         if self.coordinator.publish(f"B{self.coordinator.last_level}"):
+                            self._expect("start", now)
                             self._arm_lease(now)
                             self._last_toggle = now
                 else:
@@ -523,9 +617,11 @@ class LuxevaControl:
         self.enabled = True
         self._save()
         if self.mode == MODE_ACTUATOR:
+            now = dt_util.utcnow()
             self.coordinator.publish("H0")
-            self.coordinator.publish(f"B{self.coordinator.last_level}")
-            self._arm_lease(dt_util.utcnow())
+            if self.coordinator.publish(f"B{self.coordinator.last_level}"):
+                self._expect("start", now)
+            self._arm_lease(now)
         else:
             self._tick(dt_util.utcnow())
 

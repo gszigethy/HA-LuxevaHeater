@@ -44,6 +44,12 @@ TIMER_ACK_SECONDS = 15
 # Resends of an unconfirmed T1: with the first send, 8 tries over 2 minutes of
 # heater status. Time while the heater is unavailable does not count.
 TIMER_RETRIES = 7
+# A command still not applied after this long, while this many status reports
+# arrived, means the heater is online but ignores commands. Normal commands
+# apply within 2 s; a resent T1 within 17 s. Counting reports keeps Wi-Fi gaps
+# out: a heater that cannot be heard cannot be judged.
+NOT_RESPONDING_SECONDS = 45
+NOT_RESPONDING_REPORTS = 10
 DEFAULT_OPTIONS: dict[str, Any] = {
     CONF_CONTROL_MODE: MODE_CLIMATE,
     CONF_CONNECTION: CONNECTION_CLOUD,
