@@ -122,9 +122,11 @@ managed modes **Not responding** reports this.
   countdown also reads as an applied stop.
 - Attributes: `command` (`start`, `stop` or `timer`) and `since` (its first send).
 - The integration does not cut power itself. An automation can power-cycle the
-  heater's plug when the sensor turns on (see the README). If that plug is the
-  upstream power switch, the power cut also turns Luxeva climate off, as any power
-  cut does; turn it on again once the heater reports.
+  heater's plug when the sensor turns on (see the README). The heater often
+  accepts a later try, so wait longer than the minimum cycle before cutting power:
+  Luxeva climate sends a missed start or stop again after that interval. If that
+  plug is the upstream power switch, the power cut also turns Luxeva climate off,
+  as any power cut does; turn it on again once the heater reports.
 
 ## User sessions
 
