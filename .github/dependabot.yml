@@ -1,11 +1,26 @@
 version: 2
 updates:
+  # One pull request a month for all GitHub Actions.
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
 
+  # Python tools for CI. They do not change what users install.
+  # Home Assistant gets its own pull request, so a break there does not
+  # block the tool updates. Patch releases of Home Assistant are skipped.
   - package-ecosystem: pip
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      dev-tools:
+        patterns: ["*"]
+        exclude-patterns:
+          - homeassistant
+    ignore:
+      - dependency-name: homeassistant
+        update-types: ["version-update:semver-patch"]
