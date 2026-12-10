@@ -1,5 +1,13 @@
 # Release notes
 
+## 2.2.1 — Documentation and dependency maintenance
+
+- The README example that power-cycles a not responding heater now waits 6 minutes before cutting power. A heater that ignores a command often accepts the next try, which Luxeva climate sends after the minimum cycle interval, so waiting a bit longer than that avoids power cycles that are not needed. The design notes explain why ([#58](https://github.com/gszigethy/HA-LuxevaHeater/pull/58)).
+- Update the Home Assistant test dependency from 2026.11.3 to 2026.12.0 ([#60](https://github.com/gszigethy/HA-LuxevaHeater/pull/60)).
+- Update the release action from 3.0.4 to 3.0.5 ([#59](https://github.com/gszigethy/HA-LuxevaHeater/pull/59)).
+
+Heater behavior and the minimum supported Home Assistant version remain unchanged.
+
 ## 2.2.0 — Not responding sensor
 
 - New **Not responding** binary sensor in the Luxeva climate and Actuator modes. A heater can stay online and keep sending status while it ignores every command until it is power-cycled. The sensor turns on when a start, stop or safety timer is still not applied after 45 seconds and at least 10 status reports, so a single lost command or a Wi-Fi gap does not trigger it. It turns off when the heater applies a command again or restarts. Use it in an automation to power-cycle the heater's smart plug; the README has an example ([#56](https://github.com/gszigethy/HA-LuxevaHeater/pull/56)).
