@@ -176,14 +176,17 @@ A heater becomes unavailable after 30 seconds without status messages. Check tha
 is powered and online, and for local MQTT, that DNS points it at your broker.
 
 **Not responding** turns on when the heater stays online but ignores commands.
-A power cycle clears it. With the heater on a smart plug, an automation can do
-it:
+Often a later try works: Luxeva climate sends a missed start or stop again after
+the minimum cycle interval (default 5 minutes). If the heater still ignores it, a
+power cycle clears it. With the heater on a smart plug, an automation can do this.
+The `for` delay is a bit longer than the minimum cycle, so the retry runs first:
 
 ```yaml
 triggers:
   - trigger: state
     entity_id: binary_sensor.luxeva_heater_not_responding
     to: "on"
+    for: "00:06:00"
 actions:
   - action: switch.turn_off
     target:
